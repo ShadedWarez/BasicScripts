@@ -1,0 +1,763 @@
+#!/bin/bash
+
+# Variables (proot-safe fallbacks added to prevent ip route permission errors)
+DEFAULT_ROUTE=$(ip route show default 2>/dev/null | awk '/default/ {print $3}')
+IFACE=$(ip route show 2>/dev/null | awk '(NR == 2) {print $3}')
+JAVA_VERSION=$(java -version 2>&1 | awk 'NR==1{ gsub(/"/,""); print $3 }')
+MYIP=$(hostname -I 2>/dev/null | awk '{print $1}')
+
+# Ensure /opt directories exist
+mkdir -p /opt /opt/WebApp /opt/VPN /opt/wordlists /opt/audit /opt/BypassAV
+
+########################################################
+##             Helper Functions
+########################################################
+function pause(){
+	echo ""
+	read -sn 1 -p "Press any key to continue..."
+	echo ""
+}
+
+function screwup(){
+	echo -e "\033[31m[!] Invalid selection. Please try again.\033[m"
+	sleep 1
+}
+
+########################################################
+##             1. Update Kali Functions
+########################################################
+function updatekali {
+clear
+echo -e "
+\033[31m#######################################################\033[m
+                Let's Update Kali
+\033[31m#######################################################\033[m"
+select menusel in "Configure Official Kali-Rolling Sources" "Update and Upgrade Kali" "Update and Clean Kali" "Back to Main"; do
+case $menusel in
+	"Configure Official Kali-Rolling Sources")
+		echo -e "\033[31m====== Updating sources.list for Kali-Rolling ======\033[m"
+		cp /etc/apt/sources.list /etc/apt/sources.list.bak 2>/dev/null
+		cat << 'EOF' > /etc/apt/sources.list
+deb http://kali.org kali-rolling main contrib non-free non-free-firmware
+deb-src http://kali.org kali-rolling main contrib non-free non-free-firmware
+EOF
+		apt-get update
+		pause
+		clear ;;
+
+	"Update and Upgrade Kali")
+		clear
+		echo -e "\033[32mUpdating Kali-Rolling packages...\033[m"
+		apt-get update && apt-get -y full-upgrade
+		echo -e "\033[32mDone updating Kali. Restart your proot session if core libraries updated.\033[m"
+		pause
+		clear ;;
+
+	"Update and Clean Kali")
+		clear
+		echo -e "\033[32mUpdating and Cleaning Kali\033[m"
+		apt-get update && apt-get -y full-upgrade && apt-get autoremove -y && apt-get -y autoclean
+		echo -e "\033[32mDone updating and cleaning Kali\033[m"
+		pause
+		clear ;;
+
+	"Back to Main")
+		clear
+		mainmenu ;;
+
+	*)
+		screwup
+		updatekali ;;
+esac
+break
+done
+}
+
+########################################################
+##             2. Software & System Tools (CLI)
+########################################################
+function installjava {
+	echo -e "\e[1;31mThis option will install OpenJDK (Default JDK/JRE for Kali)!\e[0m"
+	echo -e "Do you want to install it ? (Y/N)"
+	read install
+	if [[ $install = Y || $install = y ]] ; then
+		echo -e "\033[31m====== Installing OpenJDK ======\033[m"
+		apt-get update && apt-get -y install default-jdk
+		echo -e "\033[32m====== Done Installing OpenJDK ======\033[m"
+		java -version
+	else
+		echo -e "\e[32m[-] Ok, maybe later!\e[0m"
+	fi
+}
+
+function installMinGW {
+	echo -e "\e[1;31mThis option will install MinGW-w64 cross-compilers!\e[0m"
+	echo -e "Do you want to install it ? (Y/N)"
+	read install
+	if [[ $install = Y || $install = y ]] ; then
+		echo -e "\033[31m====== Installing MinGW-w64 ======\033[m"
+		apt-get update && apt-get -y install mingw-w64 binutils-mingw-w64 gcc-mingw-w64 gcc-mingw-w64-i686 gcc-mingw-w64-x86-64 mingw-w64-tools cmake
+		echo -e "\033[32m====== Done Installing MinGW-w64 ======\033[m"
+	else
+		echo -e "\e[32m[-] Ok, maybe later!\e[0m"
+	fi
+}
+
+function installarchivemanager {
+	echo -e "\e[1;31mThis option will install CLI archive extractors (p7zip, zip, unzip, unrar)!\e[0m"
+	echo -e "Do you want to install them ? (Y/N)"
+	read install
+	if [[ $install = Y || $install = y ]] ; then
+		echo -e "\033[31m====== Installing CLI Archive Tools ======\033[m"
+		apt-get update && apt-get -y install p7zip-full zip unzip unrar
+		apt-get -y install rar p7zip-rar 2>/dev/null
+		echo -e "\e[32m[-] Done Installing CLI Archive Tools!\e[0m"
+	else
+		echo -e "\e[32m[-] Ok, maybe later!\e[0m"
+	fi
+}
+
+function installvpnbook {
+	mkdir -p /opt/VPN
+	if [ ! -f /opt/VPN/vpnbook.sh ]; then
+		echo -e "\e[1;31mThis option will download the VPN-BOOK OpenVPN helper script!\e[0m"
+		echo -e "\e[1;33m[!] Note for proot: OpenVPN cannot create /dev/net/tun interfaces inside unrooted Termux proot.\e[0m"
+		echo -e "\e[1;33m[!] You can still download the .ovpn profiles here and import them into the OpenVPN Android app.\e[0m"
+		echo -e "Do you want to download it ? (Y/N)"
+		read install
+		if [[ $install = Y || $install = y ]] ; then
+			echo -e "\033[31m====== Downloading VPN-BOOK Script ======\033[m"
+            wget -O /opt/VPN/vpnbook.sh https://raw.githubusercontent.com/ShadedWarez/BasicScripts/master/vpnbook.sh
+			chmod +x /opt/VPN/vpnbook.sh
+			echo -e "\e[32m[-] Saved to /opt/VPN/vpnbook.sh!\e[0m"
+		else
+			echo -e "\e[32m[-] Ok, maybe later!\e[0m"
+		fi
+	else
+		echo -e "\e[32m[-] VPN-BOOK already downloaded under /opt/VPN/vpnbook.sh!\e[0m"
+	fi
+}
+
+function installtorbrowser {
+	echo -e "\e[1;31mThis option will install Tor and Torsocks (CLI traffic routing)!\e[0m"
+	echo -e "Do you want to install them ? (Y/N)"
+	read install
+	if [[ $install = Y || $install = y ]] ; then
+		echo -e "\033[31m====== Installing Tor & Torsocks ======\033[m"
+		apt-get update && apt-get install -y tor torsocks
+		echo -e "\e[32m[-] Done Installing Tor & Torsocks!\e[0m"
+		echo -e "\e[33m[!] Note for proot: Start the daemon manually with 'tor &' before running 'torsocks <command>'.\e[0m"
+	else
+		echo -e "\e[32m[-] Ok, maybe later!\e[0m"
+	fi
+}
+
+function softwaresandystemtools {
+clear
+echo -e "
+\033[31m#######################################################\033[m
+                Software and System Tools (proot CLI)
+\033[31m#######################################################\033[m"
+select menusel in "Java (OpenJDK)" "MinGW-w64" "Archive Tools (CLI)" "VPN-BOOK (.ovpn Profiles)" "Tor (CLI)" "Install All (proot-safe)" "Back to Main"; do
+case $menusel in
+	"Java (OpenJDK)")
+		installjava
+		pause
+		softwaresandystemtools ;;
+
+	"MinGW-w64")
+		installMinGW
+		pause
+		softwaresandystemtools ;;
+
+	"Archive Tools (CLI)")
+		installarchivemanager
+		pause
+		softwaresandystemtools ;;
+
+	"VPN-BOOK (.ovpn Profiles)")
+		installvpnbook
+		pause
+		softwaresandystemtools ;;
+
+	"Tor (CLI)")
+		installtorbrowser
+		pause
+		softwaresandystemtools ;;
+
+	"Install All (proot-safe)")
+		installjava
+		installMinGW
+		installarchivemanager
+		installvpnbook
+		installtorbrowser
+		pause
+		softwaresandystemtools ;;
+
+	"Back to Main")
+		clear
+		mainmenu ;;
+
+	*)
+		screwup
+		softwaresandystemtools ;;
+esac
+break
+done
+}
+
+########################################################
+##             3. Auditing, Vuln & Recon Tools
+########################################################
+function installnmap {
+	echo -e "\e[1;31mThis option will install Nmap (with NSE vulnerability scripts)!\e[0m"
+	echo -e "Do you want to install it ? (Y/N)"
+	read install
+	if [[ $install = Y || $install = y ]] ; then
+		echo -e "\033[31m====== Installing Nmap ======\033[m"
+		apt-get update && apt-get install -y nmap
+		echo -e "\e[32m[-] Done! Tip: Use 'nmap -sT -Pn --script vuln <target>' in unrooted proot.\e[0m"
+	else
+		echo -e "\e[32m[-] Ok, maybe later!\e[0m"
+	fi
+}
+
+function installnikto {
+	echo -e "\e[1;31mThis option will install Nikto (Web server security scanner)!\e[0m"
+	echo -e "Do you want to install it ? (Y/N)"
+	read install
+	if [[ $install = Y || $install = y ]] ; then
+		echo -e "\033[31m====== Installing Nikto ======\033[m"
+		apt-get update && apt-get install -y nikto
+		echo -e "\e[32m[-] Done Installing Nikto!\e[0m"
+	else
+		echo -e "\e[32m[-] Ok, maybe later!\e[0m"
+	fi
+}
+
+function installnuclei {
+	echo -e "\e[1;31mThis option will install Nuclei (Fast CVE & misconfiguration scanner)!\e[0m"
+	echo -e "Do you want to install it ? (Y/N)"
+	read install
+	if [[ $install = Y || $install = y ]] ; then
+		echo -e "\033[31m====== Installing Nuclei ======\033[m"
+		apt-get update && apt-get install -y nuclei
+		echo -e "\e[32m[-] Done! Run 'nuclei -update-templates' before scanning.\e[0m"
+	else
+		echo -e "\e[32m[-] Ok, maybe later!\e[0m"
+	fi
+}
+
+function installsslaudit {
+	echo -e "\e[1;31mThis option will install testssl.sh and sslyze (TLS/SSL vulnerability auditors)!\e[0m"
+	echo -e "Do you want to install them ? (Y/N)"
+	read install
+	if [[ $install = Y || $install = y ]] ; then
+		echo -e "\033[31m====== Installing testssl.sh & SSLyze ======\033[m"
+		apt-get update && apt-get install -y testssl.sh sslyze
+		echo -e "\e[32m[-] Done Installing TLS/SSL Auditors!\e[0m"
+	else
+		echo -e "\e[32m[-] Ok, maybe later!\e[0m"
+	fi
+}
+
+function installwebrecon {
+	echo -e "\e[1;31mThis option will install Gobuster, WhatWeb, and wafw00f!\e[0m"
+	echo -e "Do you want to install them ? (Y/N)"
+	read install
+	if [[ $install = Y || $install = y ]] ; then
+		echo -e "\033[31m====== Installing Web Auditing Tools ======\033[m"
+		apt-get update && apt-get install -y gobuster whatweb wafw00f
+		echo -e "\e[32m[-] Done Installing Gobuster, WhatWeb & wafw00f!\e[0m"
+	else
+		echo -e "\e[32m[-] Ok, maybe later!\e[0m"
+	fi
+}
+
+function installlynis {
+	echo -e "\e[1;31mThis option will install Lynis (System hardening & vulnerability audit tool)!\e[0m"
+	echo -e "Do you want to install it ? (Y/N)"
+	read install
+	if [[ $install = Y || $install = y ]] ; then
+		echo -e "\033[31m====== Installing Lynis ======\033[m"
+		apt-get update && apt-get install -y lynis
+		echo -e "\e[32m[-] Done! Run 'lynis audit system' to check local hardening.\e[0m"
+	else
+		echo -e "\e[32m[-] Ok, maybe later!\e[0m"
+	fi
+}
+
+function installnetdiag {
+	echo -e "\e[1;31mThis option will install Netcat, Socat, Dnsutils (dig), Whois, and Tcpdump!\e[0m"
+	echo -e "Do you want to install them ? (Y/N)"
+	read install
+	if [[ $install = Y || $install = y ]] ; then
+		echo -e "\033[31m====== Installing Network Diagnostics ======\033[m"
+Use code with caution.
+apt-get update && apt-get install -y netcat-openbsd socat dnsutils whois tcpdump
+echo -e "\e[32m[-] Done Installing Network Diagnostics!\e[0m"
+else
+echo -e "\e[32m[-] Ok, maybe later!\e[0m"
+fi
+}
+function installDirsearch {
+echo -e "\e[1;31mThis option will install dirsearch (Web path scanner)!\e[0m"
+echo -e "Do you want to install it ? (Y/N)"
+read install
+if [[ $install = Y || $install = y ]] ; then
+echo -e "\033[31m====== Installing dirsearch ======\033[m"
+apt-get update && apt-get install -y dirsearch
+echo -e "\e[32m[-] Done! Run with: dirsearch -u \e[0m"
+else
+echo -e "\e[32m[-] Ok, maybe later!\e[0m"
+fi
+}
+function installwpscan {
+echo -e "\e[1;31mThis option will install WPScan (WordPress security scanner)!\e[0m"
+echo -e "Do you want to install it ? (Y/N)"
+read install
+if [[ $install = Y || $install = y ]] ; then
+echo -e "\033[31m====== Installing WPScan ======\033[m"
+apt-get update && apt-get install -y wpscan
+echo -e "\e[32m[-] Done Installing WPScan!\e[0m"
+else
+echo -e "\e[32m[-] Ok, maybe later!\e[0m"
+fi
+}
+function installwig {
+echo -e "\e[1;31mThis option will install wig (WebApp Information Gatherer)!\e[0m"
+echo -e "Do you want to install it ? (Y/N)"
+read install
+if [[ $install = Y || $install = y ]] ; then
+echo -e "\033[31m====== Installing wig ======\033[m"
+apt-get update && apt-get install -y wig
+echo -e "\e[32m[-] Done Installing wig!\e[0m"
+else
+echo -e "\e[32m[-] Ok, maybe later!\e[0m"
+fi
+}
+function installreconng {
+echo -e "\e[1;31mThis option will install Recon-ng!\e[0m"
+echo -e "Do you want to install it ? (Y/N)"
+read install
+if [[ $install = Y || $install = y ]] ; then
+echo -e "\033[31m====== Installing Recon-ng ======\033[m"
+apt-get update && apt-get install -y recon-ng
+echo -e "\e[32m[-] Done Installing Recon-ng!\e[0m"
+else
+echo -e "\e[32m[-] Ok, maybe later!\e[0m"
+fi
+}
+function installLinuxexploitsuggester {
+mkdir -p /opt/audit
+if [ ! -f /opt/audit/linux-exploit-suggester.sh ]; then
+echo -e "\e[1;31mThis option will install Linux Exploit Suggester (local kernel audit)!\e[0m"
+echo -e "Do you want to install it ? (Y/N)"
+read install
+if [[ $install = Y || $install = y ]] ; then
+echo -e "\033[31m====== Installing Linux Exploit Suggester ======\033[m"
+apt-get update && apt-get install -y curl
+mkdir -p /opt/audit && git clone --depth 1 https://github.com/mzet-/linux-exploit-suggester.git /opt/audit/les && ln -sf /opt/audit/les/linux-exploit-suggester.sh /opt/audit/linux-exploit-suggester.sh
+chmod +x /opt/audit/linux-exploit-suggester.sh
+echo -e "\e[32m[-] Done! Saved to /opt/audit/linux-exploit-suggester.sh\e[0m"
+else
+echo -e "\e[32m[-] Ok, maybe later!\e[0m"
+fi
+else
+echo -e "\e[32m[-] Linux Exploit Suggester already installed!\e[0m"
+fi
+}
+function installseclist {
+echo -e "\e[1;31mThis option will install SecLists wordlists!\e[0m"
+echo -e "Do you want to install it ? (Y/N)"
+read install
+if [[ $install = Y || $install = y ]] ; then
+echo -e "\033[31m====== Installing SecLists ======\033[m"
+apt-get update && apt-get install -y seclists
+echo -e "\e[32m[-] Done Installing SecLists (/usr/share/seclists)!\e[0m"
+else
+echo -e "\e[32m[-] Ok, maybe later!\e[0m"
+fi
+}
+function installfuzzdb {
+mkdir -p /opt/wordlists
+if [ ! -d /opt/wordlists/fuzzdb ]; then
+echo -e "\e[1;31mThis option will install FuzzDB!\e[0m"
+echo -e "Do you want to install it ? (Y/N)"
+read install
+if [[ $install = Y || $install = y ]] ; then
+echo -e "\033[31m====== Installing FuzzDB ======\033[m"
+apt-get update && apt-get install -y git
+git clone --depth 1 https://github.com/fuzzdb-project/fuzzdb.git /opt/wordlists/fuzzdb
+echo -e "\e[32m[-] Done Installing FuzzDB (/opt/wordlists/fuzzdb)!\e[0m"
+else
+echo -e "\e[32m[-] Ok, maybe later!\e[0m"
+fi
+else
+echo -e "\e[32m[-] FuzzDB already installed!\e[0m"
+fi
+}
+function installwordlist {
+echo -e "\e[1;31mThis option will install and extract core Kali wordlists (rockyou + 10k common)!\e[0m"
+echo -e "Do you want to download/extract them ? (Y/N)"
+read install
+if [[ $install = Y || $install = y ]] ; then
+echo -e "\033[31m====== Setting up Wordlists ======\033[m"
+apt-get update && apt-get -y install curl unzip wordlists
+mkdir -p /usr/share/wordlists/
+if [ -f /usr/share/wordlists/rockyou.txt.gz ] && [ ! -f /usr/share/wordlists/rockyou.txt ]; then
+echo -e "\033[32m[+] Extracting rockyou.txt...\033[m"
+gzip -dc /usr/share/wordlists/rockyou.txt.gz > /usr/share/wordlists/rockyou.txt
+fi
+echo -e "\033[32m[+] Downloading 10k-most-common.txt...\033[m"
+mkdir -p /usr/share/wordlists && curl -fsSL https://raw.githubusercontent.com/danielmiessler/SecLists/master/Discovery/Web-Content/common.txt -o /usr/share/wordlists/10k_most_common.txt
+echo -e "\033[32m====== Done Setting Up Wordlists ======\033[m"
+else
+echo -e "\e[32m[-] Ok, maybe later!\e[0m"
+fi
+}
+function installmetasploitframework {
+echo -e "\e[1;31mThis option will install Metasploit Framework from the native Kali repository!\e[0m"
+echo -e "Do you want to install it ? (Y/N)"
+read install
+if [[ $install = Y || $install = y ]] ; then
+echo -e "\033[31m====== Installing Metasploit now! ======\033[m"
+apt-get update && apt-get install -y metasploit-framework postgresql
+echo -e "\e[32m[-] Done Installing Metasploit!\e[0m"
+echo -e "\e[33m[!] Note for proot: Start PostgreSQL manually with '/etc/init.d/postgresql start' before 'msfdb init'.\e[0m"
+else
+echo -e "\e[32m[-] Ok, maybe later!\e[0m"
+fi
+}
+function hackingtools {
+clear
+echo -e "
+\033[31m#######################################################\033[m
+Auditing & Vulnerability Tools (proot CLI)
+\033[31m#######################################################\033[m"
+select menusel in "Nmap (Port & NSE Vuln Scan)" "Nikto (Web Server Audit)" "Nuclei (CVE Template Scanner)" "SSL/TLS Audit (testssl & sslyze)" "Web Recon (Gobuster, WhatWeb, wafw00f)" "Lynis (System Hardening Audit)" "Network Diagnostics (nc, socat, dig, tcpdump)" "dirsearch" "WPScan" "WIG" "Recon-ng" "Linux Exploit Suggester" "Core Wordlists (rockyou)" "SecLists" "FuzzDB" "Metasploit Framework" "Install All (proot-safe)" "Back to Main"; do
+case $menusel in
+"Nmap (Port & NSE Vuln Scan)")
+installnmap
+pause
+hackingtools ;;
+"Nikto (Web Server Audit)")
+installnikto
+pause
+hackingtools ;;
+"Nuclei (CVE Template Scanner)")
+installnuclei
+pause
+hackingtools ;;
+"SSL/TLS Audit (testssl & sslyze)")
+installsslaudit
+pause
+hackingtools ;;
+"Web Recon (Gobuster, WhatWeb, wafw00f)")
+installwebrecon
+pause
+hackingtools ;;
+"Lynis (System Hardening Audit)")
+installlynis
+pause
+hackingtools ;;
+"Network Diagnostics (nc, socat, dig, tcpdump)")
+installnetdiag
+pause
+hackingtools ;;
+"dirsearch")
+installDirsearch
+pause
+hackingtools ;;
+"WPScan")
+installwpscan
+pause
+hackingtools ;;
+"WIG")
+installwig
+pause
+hackingtools ;;
+"Recon-ng")
+installreconng
+pause
+hackingtools ;;
+"Linux Exploit Suggester")
+installLinuxexploitsuggester
+pause
+hackingtools ;;
+"Core Wordlists (rockyou)")
+installwordlist
+pause
+hackingtools ;;
+"SecLists")
+installseclist
+pause
+hackingtools ;;
+"FuzzDB")
+installfuzzdb
+pause
+hackingtools ;;
+"Metasploit Framework")
+installmetasploitframework
+pause
+hackingtools ;;
+"Install All (proot-safe)")
+installnmap
+installnikto
+installnuclei
+installsslaudit
+installwebrecon
+installlynis
+installnetdiag
+installDirsearch
+installwpscan
+installwig
+installreconng
+installLinuxexploitsuggester
+installwordlist
+installseclist
+installfuzzdb
+installmetasploitframework
+echo -e "\e[32m[-] Done Installing all proot-compatible auditing and diagnostic tools!\e[0m"
+pause
+hackingtools ;;
+"Back to Main")
+clear
+mainmenu ;;
+*)
+screwup
+hackingtools ;;
+esac
+break
+done
+}
+########################################################
+
+# 4. Install WebApp Hacking Lab
+
+########################################################
+function installdvwa {
+echo -e "\e[1;31mThis option will install DVWA!\e[0m"
+echo -e "Do you want to install it ? (Y/N)"
+read install
+if [[ $install = Y || $install = y ]] ; then
+echo -e "\033[31m====== Installing DVWA ======\033[m"
+if [[ -f "./installing-dvwa.sh" ]]; then
+chmod +x ./installing-dvwa.sh
+./installing-dvwa.sh
+else
+apt-get update && apt-get install -y dvwa
+echo -e "\e[33m[!] Note for proot: Start services manually via '/etc/init.d/apache2 start' and '/etc/init.d/mariadb start'.\e[0m"
+fi
+else
+echo -e "\e[32m[-] Ok, maybe later!\e[0m"
+fi
+}
+function installbWAPP {
+echo -e "\e[1;31mThis option will install bWAPP!\e[0m"
+echo -e "Do you want to install it ? (Y/N)"
+read install
+if [[ $install = Y || $install = y ]] ; then
+echo -e "\033[31m====== Installing bWAPP ======\033[m"
+if [[ -f "./installing-bwapp.sh" ]]; then
+chmod +x ./installing-bwapp.sh
+./installing-bwapp.sh
+else
+echo -e "\e[33m[!] Local helper script 'installing-bwapp.sh' not found in current directory.\e[0m"
+fi
+else
+echo -e "\e[32m[-] Ok, maybe later!\e[0m"
+fi
+}
+function WebAppLab {
+clear
+echo -e "
+\033[31m#######################################################\033[m
+Install WebApp Hacking Lab
+\033[31m#######################################################\033[m"
+select menusel in "Installing bWAPP" "Installing DVWA" "Install All" "Back to Main"; do
+case $menusel in
+"Installing bWAPP")
+installbWAPP
+pause
+WebAppLab ;;
+"Installing DVWA")
+installdvwa
+pause
+WebAppLab ;;
+"Install All")
+installbWAPP
+installdvwa
+pause
+WebAppLab ;;
+"Back to Main")
+clear
+mainmenu ;;
+*)
+screwup
+WebAppLab ;;
+esac
+break
+done
+}
+########################################################
+
+# 5. Update Tools to Latest Version
+
+########################################################
+function updatemetasploit {
+echo -e "\e[1;31mThis option will update Metasploit Framework via Kali repositories!\e[0m"
+echo -e "Do you want to update it ? (Y/N)"
+read install
+if [[ $install = Y || $install = y ]] ; then
+echo -e "\033[31m====== Updating Metasploit ======\033[m"
+apt-get update && apt-get install -y --only-upgrade metasploit-framework
+echo -e "\e[32m[-] Done updating Metasploit!\e[0m"
+else
+echo -e "\e[32m[-] Ok, maybe later!\e[0m"
+fi
+}
+function updateSET {
+echo -e "\e[1;31mThis option will install/update SET via Kali repositories!\e[0m"
+echo -e "Do you want to update it ? (Y/N)"
+read install
+if [[ $install = Y || $install = y ]] ; then
+echo -e "\033[31m====== Updating SET ======\033[m"
+apt-get update && apt-get install -y set
+if [ -d /opt/exploitation/set/.git ]; then
+git -C /opt/exploitation/set pull
+fi
+echo -e "\e[32m[-] Done!\e[0m"
+else
+echo -e "\e[32m[-] Ok, maybe later!\e[0m"
+fi
+}
+function updateBeef {
+echo -e "\e[1;31mThis option will install/update BeEF (beef-xss) via Kali repositories!\e[0m"
+echo -e "Do you want to update it ? (Y/N)"
+read install
+if [[ $install = Y || $install = y ]] ; then
+echo -e "\033[31m====== Updating BeEF ======\033[m"
+apt-get update && apt-get install -y beef-xss
+echo -e "\e[32m[-] Done!\e[0m"
+else
+echo -e "\e[32m[-] Ok, maybe later!\e[0m"
+fi
+}
+function updateVulnDBs {
+echo -e "\e[1;31mThis option will update Nuclei templates and WPScan vulnerability databases!\e[0m"
+echo -e "Do you want to update them ? (Y/N)"
+read install
+if [[ $install = Y || $install = y ]] ; then
+echo -e "\033[31m====== Updating Vulnerability Databases ======\033[m"
+command -v nuclei >/dev/null 2>&1 && nuclei -update-templates
+command -v wpscan >/dev/null 2>&1 && wpscan --update
+[ -d /opt/wordlists/fuzzdb/.git ] && git -C /opt/wordlists/fuzzdb pull
+echo -e "\e[32m[-] Done updating vulnerability templates and databases!\e[0m"
+else
+echo -e "\e[32m[-] Ok, maybe later!\e[0m"
+fi
+}
+function updatetools {
+clear
+echo -e "
+\033[35m#######################################################\033[m
+Update tools to latest version
+\033[35m#######################################################\033[m"
+select menusel in "Metasploit" "Beef" "Social Engineering Toolkit" "Vuln Templates & Databases (Nuclei/WPScan)" "Update All (proot-safe)" "Back to Main"; do
+case $menusel in
+"Metasploit")
+updatemetasploit
+pause
+updatetools ;;
+"Beef")
+updateBeef
+pause
+updatetools ;;
+"Social Engineering Toolkit")
+updateSET
+pause
+updatetools ;;
+"Vuln Templates & Databases (Nuclei/WPScan)")
+updateVulnDBs
+pause
+updatetools ;;
+"Update All (proot-safe)")
+updatemetasploit
+updateBeef
+updateSET
+updateVulnDBs
+echo -e "\e[32m[-] Done Updating\e[0m"
+pause
+updatetools ;;
+"Back to Main")
+clear
+mainmenu ;;
+*)
+screwup
+updatetools ;;
+esac
+break
+done
+}
+########################################################
+
+Main Menu Section
+
+########################################################
+function mainmenu {
+clear
+echo -e "
+\033[32m################################################################################\033[m
+\033[1;36m
+|                                                                              |
+|                          I love Security and Hacking.                        |
+||
+|                                                                              |
+|                 User Name:          [   security    ]                        |
+|                 Password:           [               ]                        |
+|                                                                              |
+|    My EMAIL: N3tS3c@duck.com                                                   |
+|    My website: https://N3tS3c.com                        |
+|                                   [ OK ]                                     |
+||
+Shademod
+Script by SHADE
+Version : SM-1.0 (Kali proot CLI Edition)
+Script Location : \033[32m$0\033[m
+Connection Info :-----------------------------------------------
+Gateway: \033[32m${DEFAULT_ROUTE:-N/A (proot)}\033[m Interface: \033[32m${IFACE:-N/A (proot)}\033[m My LAN Ip: \033[32m${MYIP:-127.0.0.1}\033[m
+\033[32m###############################################################################\033[m"
+select menusel in "Update Kali" "Software and System Tools" "Install Auditing & Recon Tools" "Install WebApp Hacking Lab" "Update Tools to Latest Version" "EXIT PROGRAM"; do
+case $menusel in
+"Update Kali")
+updatekali
+clear ;;
+"Software and System Tools")
+softwaresandystemtools
+clear ;;
+"Install Auditing & Recon Tools")
+hackingtools
+clear ;;
+"Install WebApp Hacking Lab")
+WebAppLab
+clear ;;
+"Update Tools to Latest Version")
+updatetools
+clear ;;
+"EXIT PROGRAM")
+clear && exit 0 ;;
+*)
+screwup
+clear ;;
+esac
+break
+done
+}
+while true; do mainmenu; done
+
+### Quick Replace & Launch in Termux
+cat << 'EOF' > ./Scripts/Toolmux
+# (Paste the script above, then type EOF on a new line)
+EOF
+chmod +x ./Scripts/Toolmux && bash -n ./Scripts/Toolmux && ./Scripts/Toolmux
